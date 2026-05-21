@@ -32,6 +32,24 @@ const modernAlgorithms = {
       'decapsulateKey', 'decapsulateBits'
     ],
   },
+  'MLKEM768-P256': {
+    operations: [
+      'generateKey', 'importKey', 'encapsulateKey', 'encapsulateBits',
+      'decapsulateKey', 'decapsulateBits'
+    ],
+  },
+  'MLKEM768-X25519': {
+    operations: [
+      'generateKey', 'importKey', 'encapsulateKey', 'encapsulateBits',
+      'decapsulateKey', 'decapsulateBits'
+    ],
+  },
+  'MLKEM1024-P384': {
+    operations: [
+      'generateKey', 'importKey', 'encapsulateKey', 'encapsulateBits',
+      'decapsulateKey', 'decapsulateBits'
+    ],
+  },
 
   // Symmetric algorithms
   'ChaCha20-Poly1305': {
