@@ -1840,6 +1840,32 @@ bool checkHkdfLength(const Digest& md, size_t length) {
   return true;
 }
 
+#if OPENSSL_WITH_EVP_KDF
+DataPointer evpKdfDerive(const char* algorithm,
+                         size_t length,
+                         const OSSL_PARAM params[]) {
+  auto dp = DataPointer::Alloc(length);
+  if (!dp) return {};
+
+  auto kdf = DeleteFnPtr<EVP_KDF, EVP_KDF_free>{
+      EVP_KDF_fetch(nullptr, algorithm, nullptr)};
+  if (!kdf) return {};
+
+  auto ctx =
+      DeleteFnPtr<EVP_KDF_CTX, EVP_KDF_CTX_free>{EVP_KDF_CTX_new(kdf.get())};
+  if (!ctx) return {};
+
+  if (EVP_KDF_derive(ctx.get(),
+                     reinterpret_cast<unsigned char*>(dp.get()),
+                     length,
+                     params) == 1) {
+    return dp;
+  }
+
+  return {};
+}
+#endif
+
 DataPointer hkdf(const Digest& md,
                  const Buffer<const unsigned char>& key,
                  const Buffer<const unsigned char>& info,
@@ -1852,6 +1878,38 @@ DataPointer hkdf(const Digest& md,
     return {};
   }
 
+  std::string_view actual_salt;
+  static const char default_salt[EVP_MAX_MD_SIZE] = {0};
+  if (salt.len > 0) {
+    actual_salt = {reinterpret_cast<const char*>(salt.data), salt.len};
+  } else {
+    actual_salt = {default_salt, static_cast<unsigned>(md.size())};
+  }
+
+#if OPENSSL_WITH_EVP_KDF
+  const char* digest_name = EVP_MD_get0_name(md);
+  if (digest_name == nullptr) return {};
+
+  static const unsigned char empty[] = "";
+  const unsigned char* key_data = key.len > 0 ? key.data : empty;
+  const unsigned char* info_data = info.len > 0 ? info.data : empty;
+  int mode = EVP_KDF_HKDF_MODE_EXTRACT_AND_EXPAND;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
+      OSSL_PARAM_construct_utf8_string(
+          OSSL_KDF_PARAM_DIGEST, const_cast<char*>(digest_name), 0),
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_KEY, const_cast<unsigned char*>(key_data), key.len),
+      OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT,
+                                        const_cast<char*>(actual_salt.data()),
+                                        actual_salt.size()),
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_INFO, const_cast<unsigned char*>(info_data), info.len),
+      OSSL_PARAM_construct_end(),
+  };
+
+  return evpKdfDerive(OSSL_KDF_NAME_HKDF, length, params);
+#else
   auto ctx = EVPKeyCtxPointer::NewFromID(EVP_PKEY_HKDF);
   // OpenSSL < 3.0.0 accepted only a void* as the argument of
   // EVP_PKEY_CTX_set_hkdf_md.
@@ -1860,14 +1918,6 @@ DataPointer hkdf(const Digest& md,
       !EVP_PKEY_CTX_set_hkdf_md(ctx.get(), md_ptr) ||
       !EVP_PKEY_CTX_add1_hkdf_info(ctx.get(), info.data, info.len)) {
     return {};
-  }
-
-  std::string_view actual_salt;
-  static const char default_salt[EVP_MAX_MD_SIZE] = {0};
-  if (salt.len > 0) {
-    actual_salt = {reinterpret_cast<const char*>(salt.data), salt.len};
-  } else {
-    actual_salt = {default_salt, static_cast<unsigned>(md.size())};
   }
 
   // We do not use EVP_PKEY_HKDF_MODE_EXTRACT_AND_EXPAND because and instead
@@ -1903,6 +1953,7 @@ DataPointer hkdf(const Digest& md,
   }
 
   return buf;
+#endif
 }
 
 bool checkScryptParams(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem) {
@@ -1923,6 +1974,23 @@ DataPointer scrypt(const Buffer<const char>& pass,
     return {};
   }
 
+#if OPENSSL_WITH_EVP_KDF
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_PASSWORD,
+          const_cast<char*>(pass.len > 0 ? pass.data : ""),
+          pass.len),
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_SALT, const_cast<unsigned char*>(salt.data), salt.len),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_N, &N),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_R, &r),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_P, &p),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_MAXMEM, &maxmem),
+      OSSL_PARAM_construct_end(),
+  };
+
+  return evpKdfDerive(OSSL_KDF_NAME_SCRYPT, length, params);
+#else
   auto dp = DataPointer::Alloc(length);
   if (dp && EVP_PBE_scrypt(pass.data,
                            pass.len,
@@ -1938,6 +2006,7 @@ DataPointer scrypt(const Buffer<const char>& pass,
   }
 
   return {};
+#endif
 }
 
 DataPointer pbkdf2(const Digest& md,
@@ -1951,6 +2020,28 @@ DataPointer pbkdf2(const Digest& md,
     return {};
   }
 
+#if OPENSSL_WITH_EVP_KDF
+  const char* digest_name = EVP_MD_get0_name(md);
+  if (digest_name == nullptr) return {};
+
+  uint64_t iterations64 = iterations;
+  int pkcs5 = 1;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_PASSWORD,
+          const_cast<char*>(pass.len > 0 ? pass.data : ""),
+          pass.len),
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_SALT, const_cast<unsigned char*>(salt.data), salt.len),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_ITER, &iterations64),
+      OSSL_PARAM_construct_utf8_string(
+          OSSL_KDF_PARAM_DIGEST, const_cast<char*>(digest_name), 0),
+      OSSL_PARAM_construct_int(OSSL_KDF_PARAM_PKCS5, &pkcs5),
+      OSSL_PARAM_construct_end(),
+  };
+
+  return evpKdfDerive(OSSL_KDF_NAME_PBKDF2, length, params);
+#else
   auto dp = DataPointer::Alloc(length);
   const EVP_MD* md_ptr = md;
   if (dp && PKCS5_PBKDF2_HMAC(pass.data,
@@ -1965,6 +2056,7 @@ DataPointer pbkdf2(const Digest& md,
   }
 
   return {};
+#endif
 }
 
 #if OPENSSL_WITH_ARGON2

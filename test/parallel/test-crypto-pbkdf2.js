@@ -55,6 +55,10 @@ testPBKDF2('password', 'salt', 32, 32,
            '64c486c55d30d4c5a079b8823b7d7cb37ff0556f537da8410233bcec330ed956',
            'hex');
 
+assert.deepStrictEqual(
+  runPBKDF2('password', 'salt', 1, 20, 'dss1'),
+  runPBKDF2('password', 'salt', 1, 20, 'sha1'));
+
 // Error path should not leak memory (check with valgrind).
 assert.throws(
   () => crypto.pbkdf2('password', 'salt', 1, 20, 'sha1'),

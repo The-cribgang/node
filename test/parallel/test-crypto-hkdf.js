@@ -128,6 +128,10 @@ const algorithms = [
 if (!hasOpenSSL3 && !process.features.openssl_is_boringssl)
   algorithms.push(['whirlpool', 'secret', '', 'info', 20]);
 
+assert.deepStrictEqual(
+  hkdfSync('dss1', 'secret', 'salt', 'info', 20),
+  hkdfSync('sha1', 'secret', 'salt', 'info', 20));
+
 algorithms.forEach(([ hash, secret, salt, info, length ]) => {
   {
     const syncResult = hkdfSync(hash, secret, salt, info, length);
