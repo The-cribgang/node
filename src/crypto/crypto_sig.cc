@@ -685,26 +685,20 @@ bool SignTraits::DeriveBits(Environment* env,
     return false;
   }
 
-  auto ctx = ([&] {
-    if (has_context) {
-      ncrypto::Buffer<const unsigned char> context_buf{
-          .data = params.context_string.data<unsigned char>(),
-          .len = params.context_string.size(),
-      };
+  std::optional<ncrypto::Buffer<const unsigned char>> context_buf;
+  if (has_context) {
+    context_buf = ncrypto::Buffer<const unsigned char>{
+        .data = params.context_string.data<unsigned char>(),
+        .len = params.context_string.size(),
+    };
+  }
 
-      switch (params.mode) {
-        case SignConfiguration::Mode::Sign:
-          return context.signInitWithContext(key, params.digest, context_buf);
-        case SignConfiguration::Mode::Verify:
-          return context.verifyInitWithContext(key, params.digest, context_buf);
-      }
-    } else {
-      switch (params.mode) {
-        case SignConfiguration::Mode::Sign:
-          return context.signInit(key, params.digest);
-        case SignConfiguration::Mode::Verify:
-          return context.verifyInit(key, params.digest);
-      }
+  auto ctx = ([&] {
+    switch (params.mode) {
+      case SignConfiguration::Mode::Sign:
+        return context.signInit(key, params.digest, context_buf);
+      case SignConfiguration::Mode::Verify:
+        return context.verifyInit(key, params.digest, context_buf);
     }
     UNREACHABLE();
   })();

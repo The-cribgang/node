@@ -3877,12 +3877,20 @@ bool EVPKeyCtxPointer::initForParamgen() {
 
 int EVPKeyCtxPointer::initForVerify() {
   if (!ctx_) return 0;
+#if OPENSSL_WITH_EVP_SIGNATURE
+  return EVP_PKEY_verify_init_ex(ctx_.get(), nullptr);
+#else
   return EVP_PKEY_verify_init(ctx_.get());
+#endif
 }
 
 int EVPKeyCtxPointer::initForSign() {
   if (!ctx_) return 0;
+#if OPENSSL_WITH_EVP_SIGNATURE
+  return EVP_PKEY_sign_init_ex(ctx_.get(), nullptr);
+#else
   return EVP_PKEY_sign_init(ctx_.get());
+#endif
 }
 
 bool EVPKeyCtxPointer::setDhParameters(int prime_size, uint32_t generator) {
@@ -4446,6 +4454,115 @@ bool Ec::GetCurves(Ec::GetCurveCallback callback) {
 
 // ============================================================================
 
+namespace {
+enum class SignatureInitMode { kSign, kVerify };
+
+std::optional<EVP_PKEY_CTX*> DigestSignVerifyInit(
+    EVP_MD_CTX* md_ctx,
+    SignatureInitMode mode,
+    const EVPKeyPointer& key,
+    const Digest& digest,
+    std::optional<Buffer<const unsigned char>> context_string = std::nullopt) {
+  EVP_PKEY_CTX* ctx = nullptr;
+
+  if (context_string.has_value()) {
+#ifdef OPENSSL_IS_BORINGSSL
+    const int init_result =
+        mode == SignatureInitMode::kSign
+            ? EVP_DigestSignInit(md_ctx, &ctx, digest, nullptr, key.get())
+            : EVP_DigestVerifyInit(md_ctx, &ctx, digest, nullptr, key.get());
+    if (!init_result) {
+      return std::nullopt;
+    }
+    if (EVP_PKEY_CTX_set1_signature_context_string(
+            ctx, context_string->data, context_string->len) <= 0) {
+      return std::nullopt;
+    }
+    return ctx;
+#elif defined(OSSL_SIGNATURE_PARAM_CONTEXT_STRING)
+#ifdef OSSL_SIGNATURE_PARAM_INSTANCE
+    // Ed25519 requires the INSTANCE param to switch into Ed25519ctx mode.
+    // Without it, OpenSSL silently ignores the context string.
+    if (key.id() == EVP_PKEY_ED25519) {
+      const OSSL_PARAM params[] = {
+          OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_INSTANCE,
+                                           const_cast<char*>("Ed25519ctx"),
+                                           0),
+          OSSL_PARAM_construct_octet_string(
+              OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+              const_cast<unsigned char*>(context_string->data),
+              context_string->len),
+          OSSL_PARAM_END};
+
+      const int init_result =
+          mode == SignatureInitMode::kSign
+              ? EVP_DigestSignInit_ex(
+                    md_ctx, &ctx, nullptr, nullptr, nullptr, key.get(), params)
+              : EVP_DigestVerifyInit_ex(
+                    md_ctx, &ctx, nullptr, nullptr, nullptr, key.get(), params);
+      if (!init_result) {
+        return std::nullopt;
+      }
+      return ctx;
+    }
+#endif  // OSSL_SIGNATURE_PARAM_INSTANCE
+
+    const OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_octet_string(
+            OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+            const_cast<unsigned char*>(context_string->data),
+            context_string->len),
+        OSSL_PARAM_END};
+
+    const int init_result =
+        mode == SignatureInitMode::kSign
+            ? EVP_DigestSignInit_ex(
+                  md_ctx, &ctx, nullptr, nullptr, nullptr, key.get(), params)
+            : EVP_DigestVerifyInit_ex(
+                  md_ctx, &ctx, nullptr, nullptr, nullptr, key.get(), params);
+    if (!init_result) {
+      return std::nullopt;
+    }
+    return ctx;
+#else
+    return std::nullopt;
+#endif
+  }
+
+#if OPENSSL_WITH_EVP_SIGNATURE
+  const char* digest_name = nullptr;
+  if (digest) {
+    digest_name = EVP_MD_get0_name(digest);
+    if (digest_name == nullptr) return std::nullopt;
+  }
+
+  const int init_result =
+      mode == SignatureInitMode::kSign
+          ? EVP_DigestSignInit_ex(
+                md_ctx, &ctx, digest_name, nullptr, nullptr, key.get(), nullptr)
+          : EVP_DigestVerifyInit_ex(md_ctx,
+                                    &ctx,
+                                    digest_name,
+                                    nullptr,
+                                    nullptr,
+                                    key.get(),
+                                    nullptr);
+#else
+  const int init_result =
+      mode == SignatureInitMode::kSign
+          ? EVP_DigestSignInit(md_ctx, &ctx, digest, nullptr, key.get())
+          : EVP_DigestVerifyInit(md_ctx, &ctx, digest, nullptr, key.get());
+#endif
+
+  if (!init_result) {
+    return std::nullopt;
+  }
+  return ctx;
+}
+}  // namespace
+
+// ============================================================================
+
 EVPMDCtxPointer::EVPMDCtxPointer() : ctx_(nullptr) {}
 
 EVPMDCtxPointer::EVPMDCtxPointer(EVP_MD_CTX* ctx) : ctx_(ctx) {}
@@ -4535,132 +4652,20 @@ bool EVPMDCtxPointer::copyTo(const EVPMDCtxPointer& other) const {
   return true;
 }
 
-std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::signInit(const EVPKeyPointer& key,
-                                                       const Digest& digest) {
-  EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestSignInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
-    return std::nullopt;
-  }
-  return ctx;
+std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::signInit(
+    const EVPKeyPointer& key,
+    const Digest& digest,
+    std::optional<Buffer<const unsigned char>> context_string) {
+  return DigestSignVerifyInit(
+      ctx_.get(), SignatureInitMode::kSign, key, digest, context_string);
 }
 
 std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::verifyInit(
-    const EVPKeyPointer& key, const Digest& digest) {
-  EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestVerifyInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
-    return std::nullopt;
-  }
-  return ctx;
-}
-
-std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::signInitWithContext(
     const EVPKeyPointer& key,
     const Digest& digest,
-    const Buffer<const unsigned char>& context_string) {
-#ifdef OPENSSL_IS_BORINGSSL
-  EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestSignInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
-    return std::nullopt;
-  }
-  if (EVP_PKEY_CTX_set1_signature_context_string(
-          ctx, context_string.data, context_string.len) <= 0) {
-    return std::nullopt;
-  }
-  return ctx;
-#elif defined(OSSL_SIGNATURE_PARAM_CONTEXT_STRING)
-  EVP_PKEY_CTX* ctx = nullptr;
-
-#ifdef OSSL_SIGNATURE_PARAM_INSTANCE
-  // Ed25519 requires the INSTANCE param to switch into Ed25519ctx mode.
-  // Without it, OpenSSL silently ignores the context string.
-  if (key.id() == EVP_PKEY_ED25519) {
-    const OSSL_PARAM params[] = {
-        OSSL_PARAM_construct_utf8_string(
-            OSSL_SIGNATURE_PARAM_INSTANCE, const_cast<char*>("Ed25519ctx"), 0),
-        OSSL_PARAM_construct_octet_string(
-            OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-            const_cast<unsigned char*>(context_string.data),
-            context_string.len),
-        OSSL_PARAM_END};
-
-    if (!EVP_DigestSignInit_ex(
-            ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-      return std::nullopt;
-    }
-    return ctx;
-  }
-#endif  // OSSL_SIGNATURE_PARAM_INSTANCE
-
-  const OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_octet_string(
-          OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-          const_cast<unsigned char*>(context_string.data),
-          context_string.len),
-      OSSL_PARAM_END};
-
-  if (!EVP_DigestSignInit_ex(
-          ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-    return std::nullopt;
-  }
-  return ctx;
-#else
-  return std::nullopt;
-#endif
-}
-
-std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::verifyInitWithContext(
-    const EVPKeyPointer& key,
-    const Digest& digest,
-    const Buffer<const unsigned char>& context_string) {
-#ifdef OPENSSL_IS_BORINGSSL
-  EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestVerifyInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
-    return std::nullopt;
-  }
-  if (EVP_PKEY_CTX_set1_signature_context_string(
-          ctx, context_string.data, context_string.len) <= 0) {
-    return std::nullopt;
-  }
-  return ctx;
-#elif defined(OSSL_SIGNATURE_PARAM_CONTEXT_STRING)
-  EVP_PKEY_CTX* ctx = nullptr;
-
-#ifdef OSSL_SIGNATURE_PARAM_INSTANCE
-  // Ed25519 requires the INSTANCE param to switch into Ed25519ctx mode.
-  // Without it, OpenSSL silently ignores the context string.
-  if (key.id() == EVP_PKEY_ED25519) {
-    const OSSL_PARAM params[] = {
-        OSSL_PARAM_construct_utf8_string(
-            OSSL_SIGNATURE_PARAM_INSTANCE, const_cast<char*>("Ed25519ctx"), 0),
-        OSSL_PARAM_construct_octet_string(
-            OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-            const_cast<unsigned char*>(context_string.data),
-            context_string.len),
-        OSSL_PARAM_END};
-
-    if (!EVP_DigestVerifyInit_ex(
-            ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-      return std::nullopt;
-    }
-    return ctx;
-  }
-#endif  // OSSL_SIGNATURE_PARAM_INSTANCE
-
-  const OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_octet_string(
-          OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-          const_cast<unsigned char*>(context_string.data),
-          context_string.len),
-      OSSL_PARAM_END};
-
-  if (!EVP_DigestVerifyInit_ex(
-          ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-    return std::nullopt;
-  }
-  return ctx;
-#else
-  return std::nullopt;
-#endif
+    std::optional<Buffer<const unsigned char>> context_string) {
+  return DigestSignVerifyInit(
+      ctx_.get(), SignatureInitMode::kVerify, key, digest, context_string);
 }
 
 DataPointer EVPMDCtxPointer::signOneShot(

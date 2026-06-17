@@ -76,6 +76,12 @@
 #define OPENSSL_WITH_EVP_KDF 0
 #endif
 
+#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 0)
+#define OPENSSL_WITH_EVP_SIGNATURE 1
+#else
+#define OPENSSL_WITH_EVP_SIGNATURE 0
+#endif
+
 #if defined(OPENSSL_IS_BORINGSSL) || OPENSSL_VERSION_PREREQ(3, 2)
 #define OPENSSL_WITH_SIGNATURE_CONTEXT_STRING 1
 #else
@@ -1504,19 +1510,14 @@ class EVPMDCtxPointer final {
   bool digestFinalInto(Buffer<void>* buf);
   size_t getExpectedSize();
 
-  std::optional<EVP_PKEY_CTX*> signInit(const EVPKeyPointer& key,
-                                        const Digest& digest);
-  std::optional<EVP_PKEY_CTX*> verifyInit(const EVPKeyPointer& key,
-                                          const Digest& digest);
-
-  std::optional<EVP_PKEY_CTX*> signInitWithContext(
+  std::optional<EVP_PKEY_CTX*> signInit(
       const EVPKeyPointer& key,
       const Digest& digest,
-      const Buffer<const unsigned char>& context_string);
-  std::optional<EVP_PKEY_CTX*> verifyInitWithContext(
+      std::optional<Buffer<const unsigned char>> context_string = std::nullopt);
+  std::optional<EVP_PKEY_CTX*> verifyInit(
       const EVPKeyPointer& key,
       const Digest& digest,
-      const Buffer<const unsigned char>& context_string);
+      std::optional<Buffer<const unsigned char>> context_string = std::nullopt);
 
   DataPointer signOneShot(const Buffer<const unsigned char>& buf) const;
   DataPointer sign(const Buffer<const unsigned char>& buf) const;
